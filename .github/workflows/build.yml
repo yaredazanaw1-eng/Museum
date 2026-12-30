@@ -1,0 +1,173 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - uses: actions/cache@v4
+        with: { path: key.jks, key: museum-key-v1 }
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/com/yared/museum app/src/main/res/drawable app/src/main/assets
+          [ -f key.jks ] || keytool -genkeypair -keystore key.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Yared
+          cat > settings.gradle <<'X'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          X
+          cat > app/build.gradle <<'X'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.yared.museum'
+            compileSdk 34
+            signingConfigs { debug { storeFile file('../key.jks'); storePassword 'android'; keyAlias 'k'; keyPassword 'android' } }
+            defaultConfig { applicationId 'com.yared.museum'; minSdk 21; targetSdk 33; versionCode 1; versionName '1.0' }
+          }
+          X
+          cat > app/src/main/res/drawable/icon.xml <<'X'
+          <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+            <item><shape><solid android:color="#D4AF37"/><size android:width="96dp" android:height="96dp"/></shape></item>
+            <item android:top="12dp" android:bottom="12dp" android:left="12dp" android:right="12dp"><shape><solid android:color="#6D1F2A"/></shape></item>
+          </layer-list>
+          X
+          cat > app/src/main/AndroidManifest.xml <<'X'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="የኛ ሙዚየም" android:icon="@drawable/icon">
+              <activity android:name=".MainActivity" android:exported="true" android:screenOrientation="portrait"
+                  android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="adjustPan"
+                  android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          X
+          cat > app/src/main/java/com/yared/museum/MainActivity.java <<'X'
+          package com.yared.museum;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+          public class MainActivity extends Activity {
+            private WebView web; private ValueCallback<Uri[]> pending;
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              web = new WebView(this);
+              web.getSettings().setJavaScriptEnabled(true);
+              web.getSettings().setDomStorageEnabled(true);
+              web.getSettings().setDatabaseEnabled(true);
+              web.getSettings().setAllowFileAccess(true);
+              web.setWebChromeClient(new WebChromeClient() {
+                @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                  if (pending != null) pending.onReceiveValue(null);
+                  pending = cb;
+                  Intent i = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+                  i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                  startActivityForResult(Intent.createChooser(i, "ፎቶ ምረጥ"), 1);
+                  return true;
+                }
+              });
+              web.loadUrl("file:///android_asset/index.html");
+              setContentView(web);
+            }
+            @Override protected void onActivityResult(int req, int res, Intent data) {
+              if (req != 1 || pending == null) return;
+              Uri[] out = null;
+              if (res == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                  out = new Uri[data.getClipData().getItemCount()];
+                  for (int i = 0; i < out.length; i++) out[i] = data.getClipData().getItemAt(i).getUri();
+                } else if (data.getData() != null) out = new Uri[]{data.getData()};
+              }
+              pending.onReceiveValue(out); pending = null;
+            }
+            @Override public void onBackPressed() {
+              web.evaluateJavascript("back()", new ValueCallback<String>() {
+                public void onReceiveValue(String s) { if (!"true".equals(s)) finish(); }
+              });
+            }
+          }
+          X
+          cat > app/src/main/assets/index.html <<'X'
+          <!doctype html><html lang="am"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>
+          *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#f4ead2;font-family:sans-serif}
+          #hall{position:absolute;top:0;bottom:0;left:0;display:flex;transition:transform .9s cubic-bezier(.6,0,.3,1)}
+          .room{width:100vw;height:100%;position:relative;text-align:center;background:linear-gradient(#2a0d12,#6d1f2a 68%,#d8c29a 68%,#d8c29a 70%,#4a2c17 70%,#1c0f07)}
+          .room:after{content:"";position:absolute;left:0;right:0;top:70%;bottom:0;background:repeating-linear-gradient(90deg,transparent 0 48px,rgba(0,0,0,.35) 48px 50px)}
+          .light{position:absolute;top:0;left:5%;width:90%;height:66%;background:radial-gradient(ellipse at 50% 0,rgba(255,236,180,.55),transparent 70%)}
+          .frame{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);padding:14px;background:linear-gradient(135deg,#8a6a1f,#ffe39a,#a87d24,#f7d777,#7a5a16);box-shadow:0 18px 30px rgba(0,0,0,.65),inset 0 0 6px #5a3f0a}
+          .frame img{display:block;max-width:70vw;max-height:44vh;border:10px solid #f8f4e8}
+          .plate{position:absolute;top:63%;left:18%;width:64%;z-index:1;padding:8px;text-align:center;font-size:19px;font-weight:bold;color:#3a2605;background:linear-gradient(#f3d98b,#b8902f);border:2px solid #6b4e12;border-radius:6px}
+          .walk .frame{animation:bob .9s}@keyframes bob{25%{margin-top:-8px}50%{margin-top:3px}75%{margin-top:-5px}}
+          .rope{position:absolute;z-index:1;top:74%;left:8%;width:84%;height:26px;border-bottom:8px solid #c4162a;border-radius:0 0 50% 50%}
+          .rope:before,.rope:after{content:"";position:absolute;top:-8px;left:-6px;width:12px;height:90px;border-radius:6px;background:linear-gradient(90deg,#7a5a16,#ffe39a,#7a5a16)}.rope:after{left:auto;right:-6px}
+          button{white-space:nowrap;font:bold 15px sans-serif;border:0;border-radius:24px;padding:11px 13px;background:#f3d98b;color:#2a1a02}
+          #bar{position:absolute;z-index:3;bottom:14px;left:0;right:0;display:flex;justify-content:center;gap:10px}
+          #no{position:absolute;z-index:3;top:12px;left:0;right:0;text-align:center}
+          .door{position:fixed;z-index:6;top:0;bottom:0;width:50%;background:linear-gradient(90deg,#3b1f0d,#6b3a17,#3b1f0d);border:8px solid #b8902f;transition:transform 1.4s ease-in}
+          #dl{left:0}#dr{right:0}
+          #hi{position:fixed;z-index:7;left:0;right:0;top:30%;text-align:center;transition:opacity .5s}
+          #hi h1{font-size:34px;color:#ffe39a;text-shadow:0 3px 6px #000;animation:in 1.2s both}#hi button{animation:in 1.2s .7s both}
+          @keyframes in{from{opacity:0;transform:translateY(40px) scale(.8)}}
+          .open #dl{transform:translateX(-100%)}.open #dr{transform:translateX(100%)}.open #hi{opacity:0;pointer-events:none}
+          #view{display:none;position:fixed;z-index:8;top:0;left:0;right:0;bottom:0;background:#000 center/contain no-repeat}
+          #file{display:none}
+          </style></head><body>
+          <div id="hall"></div><div id="no"></div>
+          <div id="bar"><button id="prev">◀</button><button id="add">＋ ፎቶ</button><button id="tour">▶ ጉብኝት</button><button id="del">🗑</button><button id="next">▶</button></div>
+          <input id="file" type="file" accept="image/*" multiple>
+          <div class="door" id="dl"></div><div class="door" id="dr"></div>
+          <div id="hi"><h1>የኛ ሙዚየም<br>እንኳን ደህና መጣችሁ</h1><button id="enter">ወደ ውስጥ ግባ</button></div>
+          <div id="view"></div>
+          <script>
+          var $=function(i){return document.getElementById(i)},items=[],at=0,db,timer;
+          function save(){if(db)db.transaction('s','readwrite').objectStore('s').put(items,'items')}
+          function go(i){at=Math.max(0,Math.min(items.length-1,i));$('hall').style.transform='translateX('+(-100*at)+'vw)';
+           var r=$('hall').children[at];if(r){r.classList.remove('walk');void r.offsetWidth;r.classList.add('walk')}
+           $('no').textContent=items.length?(at+1)+' / '+items.length:''}
+          function draw(){
+           var h=$('hall');h.innerHTML='';
+           (items.length?items:[null]).forEach(function(it){
+            var r=document.createElement('div');r.className='room';
+            r.innerHTML='<div class="light"></div><div class="frame"></div><div class="rope"></div>';
+            var f=r.children[1];
+            if(it){var im=new Image();im.src=it.src;f.appendChild(im);
+             f.onclick=function(){$('view').style.backgroundImage='url('+it.src+')';$('view').style.display='block'};
+             var p=document.createElement('input');p.className='plate';p.value=it.name;p.placeholder='ስም ጻፍ';p.onchange=function(){it.name=p.value;save()};r.appendChild(p)}
+            else f.innerHTML='<div style="background:#f8f4e8;color:#333;width:60vw;padding:60px 14px;font-size:19px">＋ ፎቶ ንካና ፎቶዎችህን ስቀል</div>';
+            h.appendChild(r)});
+           go(at)}
+          function stop(){clearInterval(timer);timer=0;$('tour').textContent='▶ ጉብኝት'}
+          $('enter').onclick=function(){document.body.className='open'};
+          $('add').onclick=function(){stop();$('file').click()};
+          $('file').onchange=function(){
+           var list=[].slice.call(this.files),first=items.length;this.value='';
+           (function nxt(){var f=list.shift();if(!f){at=first;draw();save();return}
+            var u=URL.createObjectURL(f),im=new Image();
+            im.onload=function(){var k=Math.min(1,1100/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);items.push({src:c.toDataURL('image/jpeg',.85),name:''});URL.revokeObjectURL(u);nxt()};
+            im.onerror=nxt;im.src=u})()};
+          $('prev').onclick=function(){stop();go(at-1)};$('next').onclick=function(){stop();go(at+1)};
+          $('tour').onclick=function(){if(timer)return stop();$('tour').textContent='⏸ አቁም';timer=setInterval(function(){go(at+1<items.length?at+1:0)},3500)};
+          var sure=0;$('del').onclick=function(){if(!items.length)return;stop();var b=this;if(!sure){b.textContent='ይጥፋ?';sure=setTimeout(function(){sure=0;b.textContent='🗑'},2500);return}clearTimeout(sure);sure=0;b.textContent='🗑';items.splice(at,1);draw();save()};
+          $('view').onclick=function(){this.style.display='none'};
+          var x0=null;$('hall').addEventListener('touchstart',function(e){x0=e.touches[0].clientX});
+          $('hall').addEventListener('touchend',function(e){if(x0===null)return;var d=e.changedTouches[0].clientX-x0;x0=null;if(Math.abs(d)>50){stop();go(at+(d<0?1:-1))}});
+          function back(){if($('view').style.display==='block'){$('view').style.display='none';return true}return false}
+          draw();
+          var q=indexedDB.open('museum',1);q.onupgradeneeded=function(){q.result.createObjectStore('s')};
+          q.onsuccess=function(){db=q.result;var g=db.transaction('s').objectStore('s').get('items');g.onsuccess=function(){if(g.result){items=g.result;draw()}}};
+          </script></body></html>
+          X
+      - run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: museum-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
